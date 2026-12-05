@@ -442,9 +442,24 @@ sorulan 8 soru (`sorBlok`). Eşitlemede büyük sayı, eşitse son soran kazanı
 görmediği bir çizim hakkında uydurur. Adres `URL_MAX`'i aşarsa düğme yalnız kopyalar.
 
 **Geri bildirim.** `feedback(ok)` kartta tek atımlık renk vurgusu (`fok`/`fbad`/`fnew`)
-ve `beep()` ile WebAudio notası çalar; ses dosyası yoktur. `prefers-reduced-motion`
-açıksa animasyon çalışmaz. **Sınav modunda ses ve renk nötrdür** (`fnew` + tek nota) —
-aksi hâlde doğru cevabı ele verir. `F.sound` Ayarlar'dan kapatılır.
+ve `beep()` ile WebAudio notası çalar; ses dosyası yoktur. iPadOS/Safari arka plandan
+dönüşte `AudioContext`'i `'interrupted'` durumuna alabildiği ve `resume()` eşzamansız
+çalıştığı için her kullanıcı jestinde (`pointerdown`/`touchstart`/`keydown`) `audioWake()`
+bağlamı uyandırıp sessiz 1 örnek ile ısıtır, `beep()` notaları `state === 'running'`
+olduktan sonra taze `currentTime + 0.006` ile zamanlar, kilitlenen bağlamı yeniden kurar
+ve biten düğümleri `disconnect()` eder. `prefers-reduced-motion` açıksa animasyon çalışmaz.
+**Sınav modunda ses ve renk nötrdür** (`fnew` + tek nota) — aksi hâlde doğru cevabı ele verir.
+`F.sound` Ayarlar'dan kapatılır.
+
+**Tablet dokunma ve klavye güvenilirliği.** Tüm düğmelerde `touch-action: manipulation` ve
+`user-select: none` vardır (çift dokunma büyütmesi ve yanlış metin seçimi tıklamayı
+yutmasın); `pointer: coarse` tabletlerde `‹`/`›` ve üst düğmeler ≥ 42–44px dokunma
+hedefindedir. `touchcancel` kaydırma durumunu sıfırlar ve kaydırma sonrası hayalet tıklama
+koruması (`sonKaydirmaQ`) yalnız aynı soruya uygulanır (yeni soruda anında dokunulur).
+Klavye dinleyicisi gizlenmiş `<input>`'ta takılı kalan iPadOS odağını otomatik düşürür,
+odaklanmış düğmelerde `Enter`'ı yutmaz, `Cmd`/`Ctrl`/`Alt`/IME tuşlarını dışlar, Türkçe
+`ı`/`İ` tuşlarını `I` ipucu kısayoluyla eşler ve `#navNo` içinde `Esc` ile paneli kapatır.
+Doğrulama: `scripts/test_tablet_input_audio.cjs`.
 
 **Geçilen sınavlar.** `S.passed` profil bazında geçilen ders kodlarını tutar. Geçilen
 ders kapsamdan tümüyle çıkar: `inScope` ve `inToggles` `notPassed(q)` ile eler, dolayısıyla
