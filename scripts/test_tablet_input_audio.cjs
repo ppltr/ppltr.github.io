@@ -23,7 +23,7 @@ const engines = require('playwright');
         ? { executablePath: process.env.MOBILE_BROWSER_EXECUTABLE } : {}),
     });
 
-    // ── 1. AudioContext iPadOS 'suspended' async resume, 'interrupted', and wedged recovery ──
+    // ── 1A. Primary HTMLAudioElement PCM WAV + navigator.audioSession='playback' (bypasses iPad silent switch) ──
     {
       const ctx = await browser.newContext({
         viewport: { width: 834, height: 1194 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
@@ -33,6 +33,68 @@ const engines = require('playwright');
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await page.addInitScript(() => {
+        window.__wavLog = { sessionType: null, plays: [] };
+        try {
+          Object.defineProperty(navigator, 'audioSession', {
+            configurable: true,
+            value: {
+              _t: 'ambient',
+              get type() { return this._t; },
+              set type(v) { this._t = v; window.__wavLog.sessionType = v; },
+            },
+          });
+        } catch (e) {}
+        window.Audio = class FakeAudio {
+          constructor(src) {
+            this.src = src || '';
+            this.currentTime = 0;
+            this.playsInline = false;
+          }
+          setAttribute() {}
+          pause() {}
+          play() {
+            window.__wavLog.plays.push(this.src);
+            return Promise.resolve();
+          }
+        };
+      });
+      await page.goto(base);
+      // Test "Sesi test et" button in Settings
+      await page.locator('#optBox > summary').tap();
+      await page.locator('#testSound').tap();
+      // Start 030 quiz & answer via tap
+      await page.locator('#settingsBack').tap();
+      await page.locator('#mPick').tap();
+      await page.locator('#tree [data-solo="030"]:not([data-c])').tap();
+      await page.locator('#go').tap();
+      await page.locator('.opt').first().tap();
+      const wavRes = await page.evaluate(() => {
+        const real = window.__wavLog.plays.filter(u => u && u.startsWith('data:audio/wav;base64,') && u.length > 100);
+        const hdr = real.length ? atob(real[0].split(',')[1]).slice(0, 12) : '';
+        return { sessionType: window.__wavLog.sessionType, count: real.length, hdr };
+      });
+      assert.equal(wavRes.sessionType, 'playback', 'navigator.audioSession.type must switch to playback');
+      assert.ok(wavRes.count >= 2, `Expected WAV plays for test button + answer, got ${wavRes.count}`);
+      assert.ok(wavRes.hdr.startsWith('RIFF') && wavRes.hdr.endsWith('WAVE'), `Invalid WAV header: ${wavRes.hdr}`);
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    }
+
+    // ── 1B. WebAudio fallback when HTMLAudioElement rejects: iPadOS 'interrupted' + wedged recovery ──
+    {
+      const ctx = await browser.newContext({
+        viewport: { width: 834, height: 1194 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+      });
+      await ctx.route('**/*', r => r.request().url().startsWith(base) ? r.continue() : r.abort());
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      await page.addInitScript(() => {
+        window.Audio = class RejectAudio {
+          setAttribute() {}
+          pause() {}
+          play() { return Promise.reject(new Error('NotSupportedError')); }
+        };
         window.__audioLog = { created: 0, resumes: 0, played: [], disconnected: 0, instances: [] };
         class FakeAudioContext {
           constructor() {
@@ -143,6 +205,21 @@ const engines = require('playwright');
       const page = await ctx.newPage();
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
+      await page.addInitScript(() => {
+        window.__fsActive = false;
+        Object.defineProperty(Document.prototype, 'fullscreenEnabled', { configurable: true, get: () => true });
+        Object.defineProperty(Document.prototype, 'fullscreenElement', { configurable: true, get: () => window.__fsActive ? document.documentElement : null });
+        Element.prototype.requestFullscreen = function () {
+          window.__fsActive = true;
+          document.dispatchEvent(new Event('fullscreenchange'));
+          return Promise.resolve();
+        };
+        Document.prototype.exitFullscreen = function () {
+          window.__fsActive = false;
+          document.dispatchEvent(new Event('fullscreenchange'));
+          return Promise.resolve();
+        };
+      });
       await page.goto(base);
       await page.locator('#mPick').tap();
       await page.locator('#tree [data-solo="030"]:not([data-c])').tap();
@@ -237,11 +314,32 @@ const engines = require('playwright');
       await page.keyboard.press('ArrowRight');
       assert.match(await page.locator('#navBtn').textContent(), /^3\//, 'ArrowRight must work after native dialog close');
 
+      // Fullscreen toggle in quiz ⋯ drawer & home top bar
+      await page.locator('#quizMore').tap();
+      assert.ok(await page.locator('#quizFs').isVisible(), 'Fullscreen button must appear inside ⋯ drawer');
+      await page.locator('#quizFs').tap();
+      assert.equal(await page.evaluate(() => window.__fsActive), true, 'Tapping #quizFs must enter fullscreen');
+      await page.locator('#quizMore').tap();
+      assert.equal(await page.locator('#quizFs').getAttribute('aria-pressed'), 'true');
+      assert.match(await page.locator('#quizFs').textContent(), /Tam ekrandan çık/);
+      await page.locator('#quizFs').tap();
+      assert.equal(await page.evaluate(() => window.__fsActive), false, 'Second tap on #quizFs must exit fullscreen');
+      // Return home -> verify compact #bFs icon in .bar on tablet (1024px) and hidden on narrow phone (390px)
+      await page.locator('#hb').tap();
+      assert.ok(await page.locator('#bFs').isVisible(), 'Compact fullscreen icon should be visible on tablet home bar');
+      await page.locator('#bFs').tap();
+      assert.equal(await page.evaluate(() => window.__fsActive), true, 'Tapping #bFs must enter fullscreen');
+      assert.equal(await page.locator('#bFs').getAttribute('aria-pressed'), 'true');
+      await page.locator('#bFs').tap();
+      assert.equal(await page.evaluate(() => window.__fsActive), false, 'Second tap on #bFs must exit fullscreen');
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await page.locator('#bFs').isVisible(), false, '#bFs must hide on narrow phone bar');
+
       assert.deepEqual(errors, []);
       await ctx.close();
     }
 
-    console.log(engine + ': tablet audio (interrupted/async/recovery) and touch/keyboard regression checks passed.');
+    console.log(engine + ': tablet audio (WAV/audioSession + WebAudio fallback), fullscreen, and touch/keyboard regression checks passed.');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

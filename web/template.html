@@ -115,6 +115,9 @@ summary,.askbtn{-webkit-user-select:none; user-select:none; -webkit-touch-callou
   text-transform:uppercase; color:var(--ink-2); white-space:nowrap}
 .tbtn:hover{border-color:var(--rule-2); color:var(--ink)}
 .tbtn.on{background:var(--accent-soft); border-color:var(--accent); color:var(--accent-ink)}
+.bar .fsbtn{display:inline-flex; align-items:center; justify-content:center; padding:6px 8px;
+  min-width:32px; min-height:30px}
+.bar .fsbtn svg{width:14px; height:14px; display:block}
 .offpill{flex:none; display:inline-flex; align-items:center; gap:5px; padding:4px 8px;
   border-radius:99px; border:1px solid var(--due); background:var(--due-soft);
   color:var(--due); font-family:var(--f-num); font-size:10px; font-weight:600;
@@ -750,6 +753,7 @@ input:focus, select:focus, textarea:focus{border-color:var(--accent); outline:no
   .quiz-extra .walltime .wl{font-size:10px}
   .quiz-extra .walltime time,.quiz-extra .walltime b{font-size:12px}
   .quiz-actions{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px}
+  .quiz-actions.has-fs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .quiz-actions button{font-size:12px; text-transform:none; letter-spacing:0}
   .quiz-actions #quit{grid-column:1 / -1}
   .quiz-view .card{border:0; border-radius:0; box-shadow:none}
@@ -784,6 +788,9 @@ input:focus, select:focus, textarea:focus{border-color:var(--accent); outline:no
 @media (max-width:359px){
   .quiz-view .compact-clock{display:none}
   .quiz-view .tstrip .ts-qonly{display:inline-flex}
+}
+@media (max-width:480px){
+  .bar .fsbtn{display:none}
 }
 @media (max-width:380px){
   .bar{gap:4px; padding-left:8px; padding-right:8px}
@@ -970,6 +977,11 @@ kbd{font-family:var(--f-num); font-size:10px; background:var(--surface-2);
   <button class="tbtn" id="bNotes" type="button">Konu</button>
   <button class="tbtn" id="bStats" type="button">Durum</button>
   <button class="tbtn" id="bTheme" type="button">Tema</button>
+  <button class="tbtn fsbtn hidden" id="bFs" type="button" aria-label="Tam ekran" aria-pressed="false" title="Tam ekran">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>
+    </svg>
+  </button>
 </nav>
 
 <main class="page" id="view" tabindex="-1">
@@ -1643,9 +1655,12 @@ addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden'){ sureBirak(); flushLocal(); Cloud.simdiGonder(); }
   else {
     sonEtkin = sonTik = Date.now();
-    if (F.sound && actx && actx.state !== 'running'){
-      audioWarmed = false;
-      try{ const p = actx.resume && actx.resume(); if (p && p.catch) p.catch(() => {}); }catch(e){}
+    if (F.sound){
+      audioWarmed = false; wavUnlocked = false; wavPlaying = false;
+      audioSessionPlayback();
+      if (actx && actx.state !== 'running'){
+        try{ const p = actx.resume && actx.resume(); if (p && p.catch) p.catch(() => {}); }catch(e){}
+      }
     }
     Cloud.donusteCek();
   }
@@ -1974,14 +1989,76 @@ function shuffle(a){
 const optOrder = q => shuffle(q[4].map((_, i) => i));
 
 // ── Geri bildirim: kısa ses + kartta tek atımlık renk ──
-// Ses dosyası yok; iki-üç osilatör notası WebAudio ile üretilir.
-// iPadOS/Safari arka plandan dönüşte bağlamı 'interrupted' durumuna alır ve
-// resume() eşzamansızdır; bu yüzden her dokunuş/tuşta bağlam uyandırılır ve
-// notalar ancak state === 'running' olduğunda taze currentTime ile zamanlanır.
+// Haricî ses dosyası yok; 16-bit PCM WAV veri URI'leri saf JS ile üretilir
+// (çevrimdışı %100 çalışır). iPadOS/Safari sessiz mod (zil kapalı) açıkken
+// WebAudio 'ambient' oturumunu susturduğu için birincil yol olarak
+// navigator.audioSession='playback' + tek bir kilidi açılmış HTMLAudioElement
+// kullanılır; oynatma reddedilirse güçlendirilmiş WebAudio yedeğine düşülür.
 let actx = null, audioWarmed = false;
+let wavEl = null, unlockEl = null, wavUnlocked = false, wavKind = '', wavPlaying = false;
+const wavCache = {};
 const REDUCED = window.matchMedia &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+function audioSessionPlayback(){
+  try{
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback')
+      navigator.audioSession.type = 'playback';
+  }catch(e){}
+}
+/** Standart 44 baytlık RIFF/WAVE 16-bit mono PCM veri URI'si üretir (önbellekli). */
+function wavUri(kind){
+  if (wavCache[kind]) return wavCache[kind];
+  const sr = 22050;
+  const spec = kind === 'ok'  ? [[660, 0, .11, .34, 0], [988, .085, .14, .36, 0]]
+             : kind === 'bad' ? [[190, 0, .15, .24, 1], [142, .095, .18, .24, 1]]
+             : kind === 'tap' ? [[520, 0, .075, .28, 0]]
+             : [];
+  const n = spec.length
+    ? Math.max(16, Math.ceil((Math.max(...spec.map(x => x[1] + x[2])) + 0.02) * sr))
+    : 2;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const ws = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); ws(8, 'WAVE');
+  ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  ws(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++){
+    const t = i / sr;
+    let sum = 0;
+    for (let j = 0; j < spec.length; j++){
+      const [f, d, len, amp, sq] = spec[j];
+      const u = t - d;
+      if (u < 0 || u >= len) continue;
+      const att = u < 0.01 ? u / 0.01 : 1;
+      const tail = len - u < 0.01 ? (len - u) / 0.01 : 1;
+      const dec = Math.exp(-4.2 * Math.max(0, u - 0.01) / Math.max(0.01, len - 0.01));
+      const w = 2 * Math.PI * f * u;
+      const wave = sq ? (0.72 * Math.sin(w) + 0.22 * Math.sin(3 * w) + 0.06 * Math.sin(5 * w)) : Math.sin(w);
+      sum += wave * amp * att * tail * dec;
+    }
+    const clamped = Math.max(-0.95, Math.min(0.95, sum));
+    v.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 4096)
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+  return (wavCache[kind] = 'data:audio/wav;base64,' + btoa(bin));
+}
+function getWavEl(){
+  if (wavEl) return wavEl;
+  if (typeof Audio !== 'function') return null;
+  const a = new Audio();
+  a.playsInline = true;
+  a.preload = 'auto';
+  try{ a.setAttribute('playsinline', ''); }catch(e){}
+  a.onended = () => { wavPlaying = false; };
+  a.onerror = () => { wavPlaying = false; };
+  wavEl = a;
+  return a;
+}
 function audioEnsure(recreate){
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
@@ -1997,6 +2074,22 @@ function audioEnsure(recreate){
 }
 function audioWake(){
   if (!F.sound) return null;
+  audioSessionPlayback();
+  // 1) Ayrı sessiz HTMLAudioElement ile iPad/iOS medya ses oturumunu ilk jestte uyandır
+  //    (ana wavEl ile çakışıp AbortError üretmez)
+  try{
+    if (!wavUnlocked && typeof Audio === 'function'){
+      if (!unlockEl){
+        unlockEl = new Audio(wavUri('silent'));
+        unlockEl.playsInline = true;
+        try{ unlockEl.setAttribute('playsinline', ''); }catch(e){}
+      }
+      const p = unlockEl.play && unlockEl.play();
+      if (p && p.then) p.then(() => { wavUnlocked = true; }, () => {});
+      else wavUnlocked = true;
+    }
+  }catch(e){}
+  // 2) WebAudio yedek bağlamı da hazır kalsın
   try{
     const ctx = audioEnsure(false);
     if (!ctx) return null;
@@ -2004,7 +2097,6 @@ function audioWake(){
       const p = ctx.resume && ctx.resume();
       if (p && p.catch) p.catch(() => { if (actx === ctx) audioEnsure(true); });
     }
-    // iOS/iPadOS WebKit ilk jest içinde sessiz 1 örnek çalınınca donanım ses yolunu açar
     if (!audioWarmed && ctx.createBuffer && ctx.createBufferSource){
       audioWarmed = true;
       const buf = ctx.createBuffer(1, 1, 22050);
@@ -2019,7 +2111,7 @@ function audioWake(){
 }
 ['pointerdown', 'touchstart', 'keydown'].forEach(t =>
   addEventListener(t, () => {
-    if (F.sound && (!actx || actx.state !== 'running' || !audioWarmed)) audioWake();
+    if (F.sound && (!wavUnlocked || !actx || actx.state !== 'running' || !audioWarmed)) audioWake();
   }, { capture:true, passive:true }));
 
 function playBeepNotes(ctx, kind){
@@ -2032,15 +2124,14 @@ function playBeepNotes(ctx, kind){
     o.type = kind === 'bad' ? 'square' : 'sine';
     o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t0 + d);
-    g.gain.exponentialRampToValueAtTime(kind === 'bad' ? .05 : .10, t0 + d + .012);
+    g.gain.exponentialRampToValueAtTime(kind === 'bad' ? .14 : .26, t0 + d + .012);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + len);
     o.connect(g); g.connect(ctx.destination);
     o.onended = () => { try{ o.disconnect(); g.disconnect(); }catch(e){} };
     o.start(t0 + d); o.stop(t0 + d + len + .02);
   });
 }
-function beep(kind){
-  if (!F.sound) return;
+function beepWebAudio(kind){
   try{
     const ctx = audioEnsure(false);
     if (!ctx) return;
@@ -2055,7 +2146,6 @@ function beep(kind){
       if (p2 && p2.then) p2.then(() => { if (fresh.state === 'running') playBeepNotes(fresh, kind); }, () => {});
       else if (fresh.state === 'running') playBeepNotes(fresh, kind);
     };
-    // 'suspended' ya da iPadOS/iOS Safari 'interrupted': resume() tamamlanınca çal
     const p = ctx.resume && ctx.resume();
     if (p && p.then){
       p.then(() => {
@@ -2067,8 +2157,33 @@ function beep(kind){
     }
   }catch(e){}
 }
+function beep(kind, force){
+  if (!force && !F.sound) return;
+  audioSessionPlayback();
+  try{
+    const a = getWavEl();
+    if (a && typeof a.play === 'function'){
+      const uri = wavUri(kind);
+      wavPlaying = true;
+      if (wavKind !== kind){ try{ a.pause(); }catch(e){} a.src = uri; wavKind = kind; }
+      else { try{ a.currentTime = 0; }catch(e){} }
+      const p = a.play();
+      if (p && p.then){
+        p.then(() => { wavUnlocked = true; }, err => {
+          wavPlaying = false;
+          if (err && err.name === 'AbortError') return;
+          beepWebAudio(kind);
+        });
+        return;
+      }
+      wavUnlocked = true;
+      return;
+    }
+  }catch(e){ wavPlaying = false; }
+  beepWebAudio(kind);
+}
 /** Sınav modunda doğru/yanlış sızmasın diye ses ve renk nötr kalır. */
-function feedback(ok){
+function feedback(ok, silent){
   const notr = F.mode === 'exam';
   const card = el('view').querySelector('.card');
   if (card && !REDUCED){
@@ -2076,7 +2191,7 @@ function feedback(ok){
     card.classList.add(c);
     setTimeout(() => { if (card) card.classList.remove(c); }, 620);
   }
-  beep(notr ? 'tap' : ok ? 'ok' : 'bad');
+  if (!silent) beep(notr ? 'tap' : ok ? 'ok' : 'bad');
 }
 
 // ── Oturum ──
@@ -2248,7 +2363,8 @@ function pick(pos){
   if (!R || R.picked !== null) return;
   const q = R.list[R.i], ok = R.order[pos] === 0;
   if (isRev(q)) return;
-  audioWake();                                 // kullanıcı jesti içinde ses bağlamını hemen uyandır
+  // Sesi doğrudan kullanıcı jesti içinde, ağır kayıt/DOM çiziminden ÖNCE çal (iPad/tablet gecikmesiz)
+  beep(F.mode === 'exam' ? 'tap' : ok ? 'ok' : 'bad');
   soruKapat(); soruSureYaz(q[0]);              // grade() kaydı diske yazmadan önce
   R.lastQId = q[0];
   R.lastQMs = typeof R.qSon[q[0]] === 'number' ? R.qSon[q[0]] : 0;
@@ -2260,7 +2376,7 @@ function pick(pos){
   saveRun();
   flushLocal();                                // çevrimdışı/pil biterse tek cevap bile kaybolmasın
   draw();
-  feedback(ok);
+  feedback(ok, true);
   clearTimeout(advT);
   if (F.mode === 'exam' || R.sr) advT = setTimeout(next, R.sr ? 260 : 150);
   else if (ok && F.autoNext !== false && R.hintMap[q[0]] !== 'full') advT = setTimeout(next, 580);
@@ -2498,6 +2614,7 @@ function home(){
         '<div class="grp"><span class="lbl">Cevap sesleri</span>' +
           '<button class="switch' + (F.sound ? ' on' : '') + '" id="swSound" type="button">' +
             '<span class="knob"></span><span>Cevapta ses çal</span></button>' +
+          '<div class="tools" style="margin-top:6px"><button class="tbtn" id="testSound" type="button">Sesi test et</button></div>' +
           '<div class="note">Doğruda yükselen iki nota, yanlışta kısa bir uyarı. ' +
           'Sınav modunda ses nötrdür, cevabı ele vermez.</div></div>' +
         '<div class="grp"><span class="lbl">Çalışma modu</span><div class="seg" id="mode">' +
@@ -2610,8 +2727,9 @@ function home(){
   };
   el('swSound').onclick = () => {
     F.sound = !F.sound; savePref(); home(); openBox('optBox');
-    if (F.sound) beep('ok');
+    if (F.sound) beep('ok', true);
   };
+  el('testSound').onclick = () => beep('ok', true);
   el('swAutoNext').onclick = () => {
     F.autoNext = F.autoNext === false; savePref(); home(); openBox('optBox');
   };
@@ -3361,10 +3479,12 @@ function draw(){
       '<button class="switch' + (F.timers !== false ? ' on' : '') + '" id="quizTimersToggle" type="button" ' +
         'aria-pressed="' + (F.timers !== false ? 'true' : 'false') + '">' +
         '<span class="knob"></span><span>Sayaç şeridini ekranda göster</span></button>' +
-      '<div class="quiz-actions">' +
+      '<div class="quiz-actions' + (canFullscreen() ? ' has-fs' : '') + '">' +
         '<button class="tbtn" id="quizNotes" type="button">Konu</button>' +
         '<button class="tbtn" id="quizStats" type="button">Durum</button>' +
         '<button class="tbtn" id="quizTheme" type="button">Tema</button>' +
+        (canFullscreen() ? '<button class="tbtn' + (fsEl() ? ' on' : '') + '" id="quizFs" type="button" aria-pressed="' + (fsEl() ? 'true' : 'false') + '">' +
+          (fsEl() ? 'Tam ekrandan çık' : 'Tam ekran') + '</button>' : '') +
         (hasHelp ? '<button class="tbtn" id="quizExp" type="button" style="grid-column:1 / -1">' +
           (!shown && qHint(q) ? 'Çevrimdışı ipucu / açıklama (I)' : 'Çevrimdışı açıklama') + '</button>' : '') +
         '<button class="go3" id="quit" type="button">Turu bitir</button></div>' +
@@ -3441,6 +3561,8 @@ function draw(){
   el('quizNotes').onclick = () => { quizExtras(false); openNotes(); };
   el('quizStats').onclick = () => { quizExtras(false); openStats(); };
   el('quizTheme').onclick = () => { el('bTheme').click(); quizExtras(false); };
+  const qfs = el('quizFs');
+  if (qfs) qfs.onclick = () => { toggleFullscreen(); quizExtras(false); };
   const qe = el('quizExp');
   if (qe) qe.onclick = () => { quizExtras(false); toggleOfflineHelp(); };
   hovCapa = imlec ? imlec.slice() : null;   // imleç bu noktadan kıpırdayınca vurgu açılır
@@ -4421,6 +4543,55 @@ el('bTheme').onclick = () => {
   document.documentElement.setAttribute('data-theme', nx);
   ls.set('atpl.theme', nx);
 };
+// ── Tam ekran (iPadOS Safari, Android tablet ve masaüstü; iPhone / PWA'da gizli) ──
+const FS_EXPAND = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
+const FS_EXIT   = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg>';
+function fsEl(){ return document.fullscreenElement || document.webkitFullscreenElement || null; }
+function canFullscreen(){
+  const root = document.documentElement;
+  const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                     navigator.standalone === true;
+  if (standalone || !root) return false;
+  if (!(root.requestFullscreen || root.webkitRequestFullscreen)) return false;
+  if (document.fullscreenEnabled === false || document.webkitFullscreenEnabled === false) return false;
+  return true;
+}
+function paintFullscreen(){
+  const ok = canFullscreen(), on = !!fsEl();
+  const b = el('bFs');
+  if (b){
+    b.classList.toggle('hidden', !ok);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', on ? 'Tam ekrandan çık' : 'Tam ekran');
+    b.title = on ? 'Tam ekrandan çık' : 'Tam ekran';
+    b.innerHTML = on ? FS_EXIT : FS_EXPAND;
+  }
+  const q = el('quizFs');
+  if (q){
+    q.classList.toggle('on', on);
+    q.setAttribute('aria-pressed', on ? 'true' : 'false');
+    q.textContent = on ? 'Tam ekrandan çık' : 'Tam ekran';
+  }
+}
+function toggleFullscreen(){
+  if (!canFullscreen()) return;
+  try{
+    if (!fsEl()){
+      const root = document.documentElement;
+      const p = root.requestFullscreen ? root.requestFullscreen()
+              : root.webkitRequestFullscreen ? root.webkitRequestFullscreen() : null;
+      if (p && p.catch) p.catch(() => {});
+    }else{
+      const p = document.exitFullscreen ? document.exitFullscreen()
+              : document.webkitExitFullscreen ? document.webkitExitFullscreen() : null;
+      if (p && p.catch) p.catch(() => {});
+    }
+  }catch(e){}
+}
+el('bFs').onclick = toggleFullscreen;
+['fullscreenchange', 'webkitfullscreenchange'].forEach(ev =>
+  document.addEventListener(ev, paintFullscreen));
 el('bWho').onclick = openAccount;
 el('bStats').onclick = openStats;
 el('bLogin').onclick = () => Cloud.girisYap();
@@ -4538,6 +4709,7 @@ loadProfile();
 // Kapsam varsayılan olarak TÜM banka: açılışta modül daraltması yapılmaz.
 // Kullanıcı isterse konu seçicisinden daraltır; seçim onun kararıdır.
 paintWho();
+paintFullscreen();
 if (S.runs[0] && !S.runs[0].done) resumeRun(S.runs[0].id); else home();
 if (uiRoute()) renderUIRoute();
 Offline.init();

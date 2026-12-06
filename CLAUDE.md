@@ -442,14 +442,23 @@ sorulan 8 soru (`sorBlok`). Eşitlemede büyük sayı, eşitse son soran kazanı
 görmediği bir çizim hakkında uydurur. Adres `URL_MAX`'i aşarsa düğme yalnız kopyalar.
 
 **Geri bildirim.** `feedback(ok)` kartta tek atımlık renk vurgusu (`fok`/`fbad`/`fnew`)
-ve `beep()` ile WebAudio notası çalar; ses dosyası yoktur. iPadOS/Safari arka plandan
-dönüşte `AudioContext`'i `'interrupted'` durumuna alabildiği ve `resume()` eşzamansız
-çalıştığı için her kullanıcı jestinde (`pointerdown`/`touchstart`/`keydown`) `audioWake()`
-bağlamı uyandırıp sessiz 1 örnek ile ısıtır, `beep()` notaları `state === 'running'`
-olduktan sonra taze `currentTime + 0.006` ile zamanlar, kilitlenen bağlamı yeniden kurar
-ve biten düğümleri `disconnect()` eder. `prefers-reduced-motion` açıksa animasyon çalışmaz.
+verir; ses `pick()` başlangıcında doğrudan kullanıcı jesti içinde `beep()` ile çalar (haricî
+ses dosyası yoktur). iPadOS/Safari sessiz mod (zil kapalı) açıkken WebAudio `ambient`
+oturumunu susturduğu için birincil yol olarak `navigator.audioSession.type = 'playback'` ve
+saf JS ile üretilen 16-bit PCM WAV veri URI'leri (`wavUri`) tek bir `HTMLAudioElement`
+üzerinden oynatılır; ayrıca ilk jestte ayrı bir sessiz `unlockEl` medya oturumunu uyandırır.
+HTML `<audio>` oynatması başarısız olursa güçlendirilmiş WebAudio (`beepWebAudio`, `'interrupted'`
+kurtarma, eşzamansız `resume()` ve `disconnect()` temizliği) yedeğine düşer. `Ayarlar → Ses`
+altında `Sesi test et` düğmesi bulunur. `prefers-reduced-motion` açıksa animasyon çalışmaz.
 **Sınav modunda ses ve renk nötrdür** (`fnew` + tek nota) — aksi hâlde doğru cevabı ele verir.
 `F.sound` Ayarlar'dan kapatılır.
+
+**Tam ekran (`#bFs`, `#quizFs`).** `canFullscreen()` ile özellik saptanır (iPhone Safari ve
+zaten tam ekran olan PWA standalone kipinde gizlidir). Ana ekran üst çubuğunda (`> 480px`,
+tablet ve masaüstü) `Tema` yanında küçük simge düğmesi (`#bFs`), soru ekranında ise üst
+çubuğu kalabalıklaştırmadan `⋯` paneli içindeki `.quiz-actions` grubunda `Tam ekran` /
+`Tam ekrandan çık` düğmesi (`#quizFs`) bulunur; `fullscreenchange` ve `webkitfullscreenchange`
+olaylarıyla durum eşitlenir.
 
 **Tablet dokunma ve klavye güvenilirliği.** Tüm düğmelerde `touch-action: manipulation` ve
 `user-select: none` vardır (çift dokunma büyütmesi ve yanlış metin seçimi tıklamayı
